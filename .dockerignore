@@ -1,5 +1,8 @@
 .git/
 web/docs/
+web/marmot/node_modules/
+web/marmot/.svelte-kit/
+web/marmot/build/
 test/
 charts/
 .claude/
