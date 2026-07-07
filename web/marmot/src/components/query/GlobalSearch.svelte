@@ -33,8 +33,11 @@
 	let selectedIndex = -1;
 	let debounceTimer: ReturnType<typeof setTimeout>;
 
-	$: if (initialQuery !== searchQuery) {
-		searchQuery = initialQuery;
+	// Sync from parent only when initialQuery changes (e.g. URL navigation), not while typing.
+	$: initialQuery, syncInitialQuery(initialQuery);
+
+	function syncInitialQuery(query: string) {
+		searchQuery = query;
 		scheduleSearch();
 	}
 

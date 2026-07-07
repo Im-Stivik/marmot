@@ -10,6 +10,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import IconifyIcon from '@iconify/svelte';
 	import Icon from '$components/ui/Icon.svelte';
+	import DatabaseSelector from '$components/pipelines/DatabaseSelector.svelte';
 	import cronstrue from 'cronstrue';
 	import { Cron } from 'croner';
 
@@ -55,13 +56,19 @@
 	interface PipelineConfig {
 		tags?: string[];
 		external_links?: { name: string; url: string }[];
+		databases?: string[];
 		filter?: { include?: string[]; exclude?: string[] };
 		source_type?: string;
 		use_default?: boolean;
 		[key: string]: unknown;
 	}
 
-	let config = $state<PipelineConfig>({});
+	let config = $state<PipelineConfig>({
+		tags: [],
+		external_links: [],
+		databases: [],
+		filter: { include: [], exclude: [] }
+	});
 	let saving = $state(false);
 	let error = $state<string | null>(null);
 	let expandedSections = $state<Record<string, boolean>>({});
@@ -71,10 +78,18 @@
 		error?: string;
 	} | null>(null);
 	let loadingAwsStatus = $state(false);
+	let pendingIncludeInput = $state<HTMLInputElement | undefined>();
+	let pendingExcludeInput = $state<HTMLInputElement | undefined>();
+	let databaseSelector = $state<{ commitPending: () => void } | undefined>();
 
 	let selectedPlugin = $derived(plugins.find((p) => p.id === selectedPluginId) || null);
 
 	let configSpec = $derived(selectedPlugin?.config_spec || null);
+	let hasDatabasesConfig = $derived(
+		selectedPluginId === 'postgresql' ||
+			(configSpec?.some((field) => field.name === 'databases' && field.type === 'multiselect') ??
+				false)
+	);
 	let hasSchedule = $derived(cronExpression.trim() !== '');
 
 	let cronDescription = $derived.by(() => {
@@ -176,6 +191,7 @@
 			// Ensure base fields have proper defaults
 			if (!config.tags) config.tags = [];
 			if (!config.external_links) config.external_links = [];
+			if (!config.databases) config.databases = [];
 			if (!config.filter) config.filter = { include: [], exclude: [] };
 			if (!config.filter.include) config.filter.include = [];
 			if (!config.filter.exclude) config.filter.exclude = [];
@@ -213,6 +229,66 @@
 		return cleaned;
 	}
 
+	function prepareConfigForSubmit(
+		configObj: PipelineConfig,
+		fields: ConfigField[],
+		includeInput?: HTMLInputElement,
+		excludeInput?: HTMLInputElement
+	): Record<string, unknown> {
+		let include = [...(configObj.filter?.include || [])];
+		let exclude = [...(configObj.filter?.exclude || [])];
+
+		const pendingInclude = includeInput?.value.trim();
+		if (pendingInclude) {
+			include = [...include, pendingInclude];
+			includeInput!.value = '';
+		}
+		const pendingExclude = excludeInput?.value.trim();
+		if (pendingExclude) {
+			exclude = [...exclude, pendingExclude];
+			excludeInput!.value = '';
+		}
+
+		const snapshot = $state.snapshot(configObj) as PipelineConfig;
+		const cleaned = fields.length
+			? cleanConfigForSubmit(snapshot, fields)
+			: { ...snapshot };
+
+		if (configObj.tags?.length) {
+			cleaned.tags = configObj.tags.map((tag) => tag.trim()).filter(Boolean);
+		}
+		if (configObj.external_links?.length) {
+			cleaned.external_links = configObj.external_links.filter(
+				(link) => link.name.trim() && link.url.trim()
+			);
+		}
+
+		const databases = (configObj.databases || []).map((name) => name.trim()).filter(Boolean);
+		if (databases.length > 0) {
+			cleaned.databases = databases;
+		} else {
+			delete cleaned.databases;
+		}
+
+		include = include.map((pattern) => pattern.trim()).filter(Boolean);
+		exclude = exclude.map((pattern) => pattern.trim()).filter(Boolean);
+		if (include.length > 0 || exclude.length > 0) {
+			cleaned.filter = { include, exclude };
+		} else {
+			delete cleaned.filter;
+		}
+
+		if (pendingInclude || pendingExclude) {
+			config = {
+				...config,
+				filter:
+					include.length > 0 || exclude.length > 0 ? { include, exclude } : { include: [], exclude: [] }
+			};
+		}
+
+		return cleaned;
+	}
+
 	async function handleSave() {
 		try {
 			saving = true;
@@ -221,9 +297,14 @@
 			// If no schedule, pipeline is manual-only and always enabled
 			// If schedule is provided, enabled depends on disableSchedule checkbox
 			const enabled = cronExpression.trim() === '' ? true : !disableSchedule;
-			const cleanedConfig = selectedPlugin?.config_spec
-				? cleanConfigForSubmit(config, selectedPlugin.config_spec)
-				: config;
+			databaseSelector?.commitPending();
+
+			const cleanedConfig = prepareConfigForSubmit(
+				config,
+				selectedPlugin?.config_spec || [],
+				pendingIncludeInput,
+				pendingExcludeInput
+			);
 
 			const body = {
 				name,
@@ -995,12 +1076,22 @@
 					{/snippet}
 
 					<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-						{#each configSpec.filter((f) => !['tags', 'external_links', 'filter'].includes(f.name) && !f.hidden) as field (field.name)}
+						{#each configSpec.filter((f) => !['tags', 'external_links', 'databases', 'filter'].includes(f.name) && !f.hidden) as field (field.name)}
 							{#if !shouldHideField(field, config)}
 								{@render renderField(field, field.name, config, 0)}
 							{/if}
 						{/each}
 					</div>
+
+					{#if hasDatabasesConfig}
+						<DatabaseSelector
+							bind:this={databaseSelector}
+							value={config.databases ?? []}
+							onchange={(databases) => {
+								config = { ...config, databases };
+							}}
+						/>
+					{/if}
 				</div>
 			{/if}
 
@@ -1184,7 +1275,10 @@
 															oninput={(e) => {
 																const target = e.target as HTMLInputElement;
 																includeValue[index] = target.value;
-																config.filter = { ...config.filter, include: [...includeValue] };
+																config = {
+																	...config,
+																	filter: { ...config.filter, include: [...includeValue] }
+																};
 															}}
 															class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-green-500 focus:border-transparent transition-all font-mono text-sm"
 														/>
@@ -1197,7 +1291,10 @@
 															onclick={(e) => {
 																e.preventDefault();
 																includeValue.splice(index, 1);
-																config.filter = { ...config.filter, include: [...includeValue] };
+																config = {
+																	...config,
+																	filter: { ...config.filter, include: [...includeValue] }
+																};
 															}}
 															class="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
 															aria-label="Remove pattern"
@@ -1214,16 +1311,19 @@
 													<input
 														type="text"
 														placeholder="^public_.*"
+														bind:this={pendingIncludeInput}
 														onkeydown={(e) => {
 															if (e.key === 'Enter') {
 																e.preventDefault();
 																const target = e.target as HTMLInputElement;
 																const value = target.value.trim();
 																if (value) {
-																	if (!config.filter) config.filter = {};
-																	config.filter = {
-																		...config.filter,
-																		include: [...(config.filter.include || []), value]
+																	config = {
+																		...config,
+																		filter: {
+																			...(config.filter || {}),
+																			include: [...(config.filter?.include || []), value]
+																		}
 																	};
 																	target.value = '';
 																}
@@ -1275,7 +1375,10 @@
 															oninput={(e) => {
 																const target = e.target as HTMLInputElement;
 																excludeValue[index] = target.value;
-																config.filter = { ...config.filter, exclude: [...excludeValue] };
+																config = {
+																	...config,
+																	filter: { ...config.filter, exclude: [...excludeValue] }
+																};
 															}}
 															class="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-amber-500 focus:border-transparent transition-all font-mono text-sm"
 														/>
@@ -1288,7 +1391,10 @@
 															onclick={(e) => {
 																e.preventDefault();
 																excludeValue.splice(index, 1);
-																config.filter = { ...config.filter, exclude: [...excludeValue] };
+																config = {
+																	...config,
+																	filter: { ...config.filter, exclude: [...excludeValue] }
+																};
 															}}
 															class="p-1.5 text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
 															aria-label="Remove pattern"
@@ -1305,16 +1411,19 @@
 													<input
 														type="text"
 														placeholder="^_tmp_.*"
+														bind:this={pendingExcludeInput}
 														onkeydown={(e) => {
 															if (e.key === 'Enter') {
 																e.preventDefault();
 																const target = e.target as HTMLInputElement;
 																const value = target.value.trim();
 																if (value) {
-																	if (!config.filter) config.filter = {};
-																	config.filter = {
-																		...config.filter,
-																		exclude: [...(config.filter.exclude || []), value]
+																	config = {
+																		...config,
+																		filter: {
+																			...(config.filter || {}),
+																			exclude: [...(config.filter?.exclude || []), value]
+																		}
 																	};
 																	target.value = '';
 																}

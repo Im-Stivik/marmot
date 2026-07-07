@@ -36,10 +36,12 @@ type Config struct {
 	SSLMode  string `json:"ssl_mode" label:"SSL Mode" description:"SSL mode (disable, require, verify-ca, verify-full)" default:"disable" validate:"omitempty,oneof=disable require verify-ca verify-full"`
 
 	// Discovery configuration
-	IncludeDatabases     bool `json:"include_databases" description:"Whether to discover databases" default:"true"`
-	IncludeColumns       bool `json:"include_columns" description:"Whether to include column information in table metadata" default:"true"`
-	EnableMetrics        bool `json:"enable_metrics" description:"Whether to include table metrics" default:"true"`
-	DiscoverForeignKeys  bool `json:"discover_foreign_keys" description:"Whether to discover foreign key relationships" default:"true"`
+	IncludeDatabases     bool     `json:"include_databases" description:"Whether to discover databases" default:"true"`
+	Databases            []string `json:"databases,omitempty" description:"Database names to discover. If empty, all non-template databases are discovered."`
+	IncludeColumns       bool     `json:"include_columns" description:"Whether to include column information in table metadata" default:"true"`
+	EnableMetrics        bool     `json:"enable_metrics" description:"Whether to include table metrics" default:"true"`
+	ExactRowCounts       bool     `json:"exact_row_counts" description:"Use SELECT COUNT(*) when planner statistics are unavailable (slower)" default:"false"`
+	DiscoverForeignKeys  bool     `json:"discover_foreign_keys" description:"Whether to discover foreign key relationships" default:"true"`
 	ExcludeSystemSchemas bool `json:"exclude_system_schemas" description:"Whether to exclude system schemas (pg_*)" default:"true"`
 }
 
@@ -51,6 +53,9 @@ port: 5432
 user: "marmot_reader"
 password: "secure_password_123"
 ssl_mode: "require"
+databases:
+  - "analytics"
+  - "reporting"
 tags:
   - "postgres"
   - "production"
@@ -76,6 +81,17 @@ func (s *Source) Validate(rawConfig plugin.RawPluginConfig) (plugin.RawPluginCon
 		config.SSLMode = "disable"
 	}
 
+	if len(config.Databases) > 0 {
+		databases := make([]string, 0, len(config.Databases))
+		for _, name := range config.Databases {
+			name = strings.TrimSpace(name)
+			if name != "" {
+				databases = append(databases, name)
+			}
+		}
+		config.Databases = databases
+	}
+
 	if err := plugin.ValidateStruct(config); err != nil {
 		return nil, err
 	}
@@ -98,23 +114,32 @@ func (s *Source) Discover(ctx context.Context, pluginConfig plugin.RawPluginConf
 
 	log.Debug().Msg("Starting database discovery")
 
-	databaseAssets, err := s.discoverDatabases(ctx)
+	dbNames, err := s.targetDatabaseNames(ctx)
 	if err != nil {
-		log.Warn().Err(err).Msg("Failed to discover databases")
-		return &plugin.DiscoveryResult{
-			Assets:     assets,
-			Lineage:    lineages,
-			Statistics: statistics,
-		}, fmt.Errorf("failed to discover databases: %w", err)
-	} else {
+		return nil, fmt.Errorf("listing databases: %w", err)
+	}
+
+	dbAssetByName := make(map[string]asset.Asset)
+	if s.config.IncludeDatabases {
+		databaseAssets, err := s.discoverDatabases(ctx)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to discover databases")
+			return &plugin.DiscoveryResult{
+				Assets:     assets,
+				Lineage:    lineages,
+				Statistics: statistics,
+			}, fmt.Errorf("failed to discover databases: %w", err)
+		}
 		assets = append(assets, databaseAssets...)
+		for _, dbAsset := range databaseAssets {
+			if dbAsset.Name != nil {
+				dbAssetByName[*dbAsset.Name] = dbAsset
+			}
+		}
 		log.Debug().Int("count", len(databaseAssets)).Msg("Discovered databases")
 	}
-	for _, dbAsset := range databaseAssets {
-		if dbAsset.Type != "Database" {
-			continue
-		}
-		dbName := *dbAsset.Name
+
+	for _, dbName := range dbNames {
 		if dbName == "template0" || dbName == "template1" {
 			continue
 		}
@@ -132,19 +157,19 @@ func (s *Source) Discover(ctx context.Context, pluginConfig plugin.RawPluginConf
 			assets = append(assets, objectAssets...)
 			log.Debug().Int("count", len(objectAssets)).Msg("Discovered tables and views")
 
-			// Collect statistics if enabled
 			if s.config.EnableMetrics {
 				tableStats := s.collectTableStatistics(dbCtx, dbName, objectAssets)
 				statistics = append(statistics, tableStats...)
 			}
 
-			// Create lineage between database and its tables/views
-			for _, objAsset := range objectAssets {
-				lineages = append(lineages, lineage.LineageEdge{
-					Source: *dbAsset.MRN,
-					Target: *objAsset.MRN,
-					Type:   "CONTAINS",
-				})
+			if dbAsset, ok := dbAssetByName[dbName]; ok {
+				for _, objAsset := range objectAssets {
+					lineages = append(lineages, lineage.LineageEdge{
+						Source: *dbAsset.MRN,
+						Target: *objAsset.MRN,
+						Type:   "CONTAINS",
+					})
+				}
 			}
 		}
 		if s.config.DiscoverForeignKeys {
@@ -222,6 +247,40 @@ func (s *Source) closeConnection() {
 	}
 }
 
+func (s *Source) targetDatabaseNames(ctx context.Context) ([]string, error) {
+	if len(s.config.Databases) > 0 {
+		return s.config.Databases, nil
+	}
+
+	query := `
+		SELECT datname
+		FROM pg_catalog.pg_database
+		WHERE datistemplate = false
+		ORDER BY datname
+	`
+
+	rows, err := s.pool.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("querying database names: %w", err)
+	}
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			log.Warn().Err(err).Msg("Failed to scan database name")
+			continue
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating database names: %w", err)
+	}
+
+	return names, nil
+}
+
 func (s *Source) discoverDatabases(ctx context.Context) ([]asset.Asset, error) {
 	log.Debug().
 		Str("host", s.config.Host).
@@ -245,11 +304,23 @@ func (s *Source) discoverDatabases(ctx context.Context) ([]asset.Asset, error) {
 			pg_catalog.pg_database d
 		WHERE
 			datistemplate = false
-		ORDER BY
-			datname
 	`
 
-	rows, err := s.pool.Query(ctx, query)
+	args := []interface{}{}
+	if len(s.config.Databases) > 0 {
+		query += " AND datname = ANY($1)"
+		args = append(args, s.config.Databases)
+	}
+
+	query += " ORDER BY datname"
+
+	var rows pgx.Rows
+	var err error
+	if len(args) > 0 {
+		rows, err = s.pool.Query(ctx, query, args...)
+	} else {
+		rows, err = s.pool.Query(ctx, query)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("querying databases: %w", err)
 	}
@@ -347,13 +418,18 @@ func (s *Source) discoverTablesAndViews(ctx context.Context, dbName string) ([]a
                 WHEN c.relkind = 'm' THEN 'materialized_view'
             END AS object_type,
             pg_catalog.pg_get_userbyid(c.relowner) AS owner,
-            c.reltuples AS estimated_row_count,
+            CASE
+                WHEN c.reltuples >= 0 THEN c.reltuples
+                ELSE COALESCE(st.n_live_tup, -1)
+            END AS estimated_row_count,
             pg_catalog.obj_description(c.oid, 'pg_class') AS description,
             pg_catalog.pg_table_size(c.oid) AS size,
             to_char(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI:SS') AS current_time
         FROM
             pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_catalog.pg_stat_user_tables st
+                ON st.schemaname = n.nspname AND st.relname = c.relname
         WHERE
             c.relkind IN ('r', 'v', 'm')
             AND (n.nspname !~ '^pg_' OR NOT $1)
@@ -411,8 +487,20 @@ func (s *Source) discoverTablesAndViews(ctx context.Context, dbName string) ([]a
 		metadata["created"] = currentTime
 		metadata["object_type"] = objectType
 
-		if estimatedRows.Valid && s.config.EnableMetrics {
-			metadata["row_count"] = int64(estimatedRows.Float64)
+		if s.config.EnableMetrics {
+			if rowCount, ok := postgresEstimatedRowCount(estimatedRows); ok {
+				metadata["row_count"] = rowCount
+			} else if s.config.ExactRowCounts && objectType == "table" {
+				if exactCount, err := s.getExactRowCount(queryCtx, schemaName, objectName); err == nil {
+					metadata["row_count"] = exactCount
+				} else {
+					log.Warn().
+						Err(err).
+						Str("schema", schemaName).
+						Str("table", objectName).
+						Msg("Failed to fetch exact row count")
+				}
+			}
 		}
 
 		if description.Valid {
@@ -699,12 +787,17 @@ func (s *Source) collectTableStatistics(ctx context.Context, dbName string, asse
 	query := `
 		SELECT 
 			n.nspname || '.' || c.relname as table_name,
-			c.reltuples::bigint as row_count,
+			CASE
+				WHEN c.reltuples >= 0 THEN c.reltuples::bigint
+				ELSE COALESCE(st.n_live_tup, -1)
+			END as row_count,
 			(SELECT COUNT(*) FROM information_schema.columns 
 			 WHERE table_schema = n.nspname AND table_name = c.relname) as column_count,
 			pg_total_relation_size(c.oid) as total_size_bytes
 		FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		LEFT JOIN pg_catalog.pg_stat_user_tables st
+			ON st.schemaname = n.nspname AND st.relname = c.relname
 		WHERE c.relkind = 'r'
 		  AND n.nspname NOT LIKE 'pg_%'
 		  AND n.nspname != 'information_schema'`
@@ -736,12 +829,17 @@ func (s *Source) collectTableStatistics(ctx context.Context, dbName string, asse
 			continue
 		}
 
+		if rowCount >= 0 {
+			statistics = append(statistics,
+				plugin.Statistic{
+					AssetMRN:   assetMRN,
+					MetricName: "asset.row_count",
+					Value:      float64(rowCount),
+				},
+			)
+		}
+
 		statistics = append(statistics,
-			plugin.Statistic{
-				AssetMRN:   assetMRN,
-				MetricName: "asset.row_count",
-				Value:      float64(rowCount),
-			},
 			plugin.Statistic{
 				AssetMRN:   assetMRN,
 				MetricName: "asset.column_count",
@@ -884,6 +982,34 @@ func convertPgxValue(val interface{}) interface{} {
 		// For other types, return as is
 		return val
 	}
+}
+
+func postgresEstimatedRowCount(estimated sql.NullFloat64) (int64, bool) {
+	if !estimated.Valid {
+		return 0, false
+	}
+
+	count := int64(estimated.Float64)
+	if count < 0 {
+		return 0, false
+	}
+
+	return count, true
+}
+
+func (s *Source) getExactRowCount(ctx context.Context, schema, table string) (int64, error) {
+	query := fmt.Sprintf(
+		"SELECT COUNT(*) FROM %s.%s",
+		pgx.Identifier{schema}.Sanitize(),
+		pgx.Identifier{table}.Sanitize(),
+	)
+
+	var count int64
+	if err := s.pool.QueryRow(ctx, query).Scan(&count); err != nil {
+		return 0, err
+	}
+
+	return count, nil
 }
 
 func init() {
