@@ -1,0 +1,11 @@
+name: qlik-dashboards
+runs:
+  - qliksense:
+      host: "https://your-tenant.region.qlikcloud.com"
+      deployment: cloud
+      api_key: "${QLIK_API_KEY}"
+      discover_apps: true
+      discover_sheets: false
+      tags:
+        - qlik
+        - bi

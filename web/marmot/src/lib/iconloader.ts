@@ -38,6 +38,7 @@ import PulsarIcon from '~icons/devicon/pulsar';
 import RabbitMQIcon from '~icons/devicon/rabbitmq';
 import TableauIcon from '~icons/simple-icons/tableau';
 import LookerIcon from '~icons/logos/looker-icon';
+import QlikIcon from '~icons/simple-icons/qlik';
 import LangChainIcon from '~icons/simple-icons/langchain';
 import ClaudeIcon from '~icons/simple-icons/claude';
 
@@ -198,6 +199,7 @@ export const providerIconMap: Record<
 	'google-pubsub': { default: BigQueryIcon, displayName: 'Google Pub/Sub' },
 	tableau: { default: TableauIcon, class: 'text-[#E97627]', displayName: 'Tableau' },
 	looker: { default: LookerIcon, displayName: 'Looker' },
+	qliksense: { default: QlikIcon, class: 'text-[#009848]', displayName: 'Qlik Sense' },
 	langchain: {
 		default: LangChainIcon,
 		class: 'text-[#1C3C3C] dark:text-gray-100',
