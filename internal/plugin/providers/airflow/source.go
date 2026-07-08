@@ -1,5 +1,5 @@
 // +marmot:name=Airflow
-// +marmot:description=Ingests metadata from Apache Airflow including DAGs, tasks, and dataset lineage.
+// +marmot:description=Ingests metadata from Apache Airflow including DAGs, tasks, and asset lineage via the Airflow REST API v2.
 // +marmot:status=experimental
 // +marmot:features=Assets, Lineage, Run History
 package airflow
@@ -29,14 +29,18 @@ type Config struct {
 	Password string `json:"password,omitempty" description:"Password for basic authentication" sensitive:"true"`
 	APIToken string `json:"api_token,omitempty" label:"API Token" description:"API token for authentication (alternative to basic auth)" sensitive:"true"`
 
+	TLSSkipVerify bool     `json:"tls_skip_verify" label:"TLS Skip Verify" description:"Skip TLS certificate verification" default:"false"`
+	CACertPath    string   `json:"ca_cert_path,omitempty" label:"CA Certificate Path" description:"Path to a custom CA certificate file inside the container"`
+	CACertDirs    []string `json:"ca_cert_dirs,omitempty" label:"CA Certificate Directories" description:"Paths to directories containing custom CA certificate files"`
+
 	DiscoverDAGs     bool `json:"discover_dags" label:"Discover DAGs" description:"Discover Airflow DAGs as Pipeline assets" default:"true"`
 	DiscoverTasks    bool `json:"discover_tasks" description:"Discover tasks within DAGs" default:"true"`
-	DiscoverDatasets bool `json:"discover_datasets" description:"Discover Airflow Datasets for lineage (requires Airflow 2.4+)" default:"true"`
+	DiscoverDatasets bool `json:"discover_datasets" description:"Discover Airflow Assets for lineage (requires Airflow 2.4+ / Airflow 3 assets API)" default:"true"`
 
 	IncludeRunHistory bool `json:"include_run_history" description:"Include DAG run history in metadata" default:"true"`
 	RunHistoryDays    int  `json:"run_history_days" description:"Number of days of run history to fetch" default:"7"`
 
-	OnlyActive bool `json:"only_active" description:"Only discover active (unpaused) DAGs" default:"true"`
+	OnlyActive bool `json:"only_active" description:"Only discover active (unpaused, non-stale) DAGs" default:"true"`
 }
 
 // +marmot:example-config
@@ -100,12 +104,19 @@ func (s *Source) Discover(ctx context.Context, rawConfig plugin.RawPluginConfig)
 	s.config = config
 	s.config.Host = strings.TrimSuffix(s.config.Host, "/")
 
-	s.client = NewClient(ClientConfig{
-		BaseURL:  s.config.Host,
-		Username: s.config.Username,
-		Password: s.config.Password,
-		APIToken: s.config.APIToken,
+	client, err := NewClient(ClientConfig{
+		BaseURL:       s.config.Host,
+		Username:      s.config.Username,
+		Password:      s.config.Password,
+		APIToken:      s.config.APIToken,
+		TLSSkipVerify: s.config.TLSSkipVerify,
+		CACertPath:    s.config.CACertPath,
+		CACertDirs:    s.config.CACertDirs,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("creating Airflow client: %w", err)
+	}
+	s.client = client
 
 	var assets []asset.Asset
 	var lineages []lineage.LineageEdge
@@ -124,7 +135,7 @@ func (s *Source) Discover(ctx context.Context, rawConfig plugin.RawPluginConfig)
 	if s.config.DiscoverDatasets {
 		datasetAssets, datasetLineages, err := s.discoverDatasets(ctx)
 		if err != nil {
-			log.Warn().Err(err).Msg("Failed to discover datasets (requires Airflow 2.4+)")
+			log.Warn().Err(err).Msg("Failed to discover assets (requires Airflow 2.4+ assets API)")
 		} else {
 			assets = append(assets, datasetAssets...)
 			lineages = append(lineages, datasetLineages...)
@@ -236,26 +247,26 @@ func (s *Source) discoverTasks(ctx context.Context, dagID string) ([]asset.Asset
 	return assets, lineages, nil
 }
 
-// discoverDatasets discovers Airflow Datasets and creates lineage.
+// discoverDatasets discovers Airflow Assets and creates lineage.
 func (s *Source) discoverDatasets(ctx context.Context) ([]asset.Asset, []lineage.LineageEdge, error) {
 	var assets []asset.Asset
 	var lineages []lineage.LineageEdge
 
-	datasets, err := s.client.ListDatasets(ctx)
+	airflowAssets, err := s.client.ListAssets(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("listing datasets: %w", err)
+		return nil, nil, fmt.Errorf("listing assets: %w", err)
 	}
 
-	log.Debug().Int("count", len(datasets)).Msg("Found datasets")
+	log.Debug().Int("count", len(airflowAssets)).Msg("Found assets")
 
-	for _, dataset := range datasets {
-		datasetAsset := s.createDatasetAsset(dataset)
+	for _, airflowAsset := range airflowAssets {
+		datasetAsset := s.createAssetAsset(airflowAsset)
 		assets = append(assets, datasetAsset)
 
-		provider, assetType, name := parseDatasetURI(dataset.URI)
+		provider, assetType, name := parseDatasetURI(airflowAsset.URI)
 		datasetMRN := mrn.New(assetType, provider, name)
 
-		for _, consumer := range dataset.ConsumingDags {
+		for _, consumer := range airflowAsset.ScheduledDags {
 			dagMRN := mrn.New("Pipeline", "Airflow", consumer.DagID)
 			lineages = append(lineages, lineage.LineageEdge{
 				Source: datasetMRN,
@@ -264,7 +275,7 @@ func (s *Source) discoverDatasets(ctx context.Context) ([]asset.Asset, []lineage
 			})
 		}
 
-		for _, producer := range dataset.ProducingTasks {
+		for _, producer := range airflowAsset.ProducingTasks {
 			dagMRN := mrn.New("Pipeline", "Airflow", producer.DagID)
 			lineages = append(lineages, lineage.LineageEdge{
 				Source: dagMRN,
@@ -290,19 +301,24 @@ func (s *Source) createDAGAsset(dag DAG) asset.Asset {
 		"dag_id":    dag.DagID,
 		"file_path": dag.Fileloc,
 		"is_paused": dag.IsPaused,
-		"is_active": dag.IsActive,
+		"is_stale":  dag.IsStale,
 	}
 
 	if len(dag.Owners) > 0 {
 		metadata["owners"] = strings.Join(dag.Owners, ", ")
 	}
 
-	if dag.ScheduleInterval != nil {
-		metadata["schedule_interval"] = dag.ScheduleInterval.Value
+	if dag.TimetableSummary != nil && *dag.TimetableSummary != "" {
+		metadata["schedule_interval"] = *dag.TimetableSummary
+		metadata["timetable_summary"] = *dag.TimetableSummary
 	}
 
-	if dag.NextDagRun != nil {
-		metadata["next_run_date"] = *dag.NextDagRun
+	if dag.TimetableDescription != nil && *dag.TimetableDescription != "" {
+		metadata["timetable_description"] = *dag.TimetableDescription
+	}
+
+	if dag.NextDagrunLogicalDate != nil {
+		metadata["next_run_date"] = *dag.NextDagrunLogicalDate
 	}
 
 	if dag.LastParsedTime != nil {
@@ -338,8 +354,8 @@ func (s *Source) enrichDAGAssetWithRunHistory(a *asset.Asset, runs []DAGRun) {
 	a.Metadata["last_run_state"] = latestRun.State
 	a.Metadata["last_run_id"] = latestRun.DagRunID
 
-	if latestRun.ExecutionDate != "" {
-		a.Metadata["last_run_date"] = latestRun.ExecutionDate
+	if latestRun.LogicalDate != nil && *latestRun.LogicalDate != "" {
+		a.Metadata["last_run_date"] = *latestRun.LogicalDate
 	}
 
 	successCount := 0
@@ -371,8 +387,8 @@ func (s *Source) convertDAGRunsToRunHistory(dagMRN, dagID string, runs []DAGRun)
 				eventTime = t
 			}
 		}
-		if eventTime.IsZero() && run.ExecutionDate != "" {
-			if t, err := time.Parse(time.RFC3339, run.ExecutionDate); err == nil {
+		if eventTime.IsZero() && run.LogicalDate != nil && *run.LogicalDate != "" {
+			if t, err := time.Parse(time.RFC3339, *run.LogicalDate); err == nil {
 				eventTime = t
 			}
 		}
@@ -389,10 +405,10 @@ func (s *Source) convertDAGRunsToRunHistory(dagMRN, dagID string, runs []DAGRun)
 				EventType:    "START",
 				EventTime:    startTime,
 				RunFacets: map[string]interface{}{
-					"run_type":     run.RunType,
-					"dag_run_id":   run.DagRunID,
-					"dag_id":       dagID,
-					"logical_date": run.LogicalDate,
+					"run_type":   run.RunType,
+					"dag_run_id": run.DagRunID,
+					"dag_id":     dagID,
+					"logical_date": logicalDateValue(run.LogicalDate),
 				},
 			})
 		}
@@ -412,11 +428,11 @@ func (s *Source) convertDAGRunsToRunHistory(dagMRN, dagID string, runs []DAGRun)
 				EventType:    eventType,
 				EventTime:    completionTime,
 				RunFacets: map[string]interface{}{
-					"run_type":     run.RunType,
-					"dag_run_id":   run.DagRunID,
-					"dag_id":       dagID,
-					"state":        run.State,
-					"logical_date": run.LogicalDate,
+					"run_type":   run.RunType,
+					"dag_run_id": run.DagRunID,
+					"dag_id":     dagID,
+					"state":      run.State,
+					"logical_date": logicalDateValue(run.LogicalDate),
 				},
 			})
 		}
@@ -553,21 +569,36 @@ func parseDatasetURI(uri string) (provider, assetType, name string) {
 	return provider, assetType, name
 }
 
-// createDatasetAsset creates a Dataset asset from an Airflow Dataset.
-func (s *Source) createDatasetAsset(dataset Dataset) asset.Asset {
-	provider, assetType, name := parseDatasetURI(dataset.URI)
+func logicalDateValue(logicalDate *string) string {
+	if logicalDate == nil {
+		return ""
+	}
+	return *logicalDate
+}
+
+// createAssetAsset creates a catalog asset from an Airflow Asset.
+func (s *Source) createAssetAsset(airflowAsset Asset) asset.Asset {
+	provider, assetType, name := parseDatasetURI(airflowAsset.URI)
 	mrnValue := mrn.New(assetType, provider, name)
 
 	metadata := map[string]interface{}{
-		"uri":             dataset.URI,
+		"uri":             airflowAsset.URI,
+		"airflow_asset":   true,
 		"airflow_dataset": true,
-		"created_at":      dataset.CreatedAt,
-		"updated_at":      dataset.UpdatedAt,
-		"producer_count":  len(dataset.ProducingTasks),
-		"consumer_count":  len(dataset.ConsumingDags),
+		"created_at":      airflowAsset.CreatedAt,
+		"updated_at":      airflowAsset.UpdatedAt,
+		"producer_count":  len(airflowAsset.ProducingTasks),
+		"consumer_count":  len(airflowAsset.ScheduledDags),
 	}
 
-	for k, v := range dataset.Extra {
+	if airflowAsset.Name != "" {
+		metadata["name"] = airflowAsset.Name
+	}
+	if airflowAsset.Group != "" {
+		metadata["group"] = airflowAsset.Group
+	}
+
+	for k, v := range airflowAsset.Extra {
 		metadata[fmt.Sprintf("extra_%s", k)] = v
 	}
 
@@ -614,7 +645,7 @@ func init() {
 	meta := plugin.PluginMeta{
 		ID:          "airflow",
 		Name:        "Airflow",
-		Description: "Ingest metadata from Apache Airflow including DAGs, tasks, and dataset lineage",
+		Description: "Ingest metadata from Apache Airflow including DAGs, tasks, and asset lineage via the REST API v2",
 		Icon:        "airflow",
 		Category:    "orchestration",
 		ConfigSpec:  plugin.GenerateConfigSpec(Config{}),

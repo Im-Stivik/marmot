@@ -2,77 +2,73 @@ package airflow
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
-// DAG represents an Airflow DAG from the REST API
+const apiBasePath = "/api/v2"
+
+// DAG represents an Airflow DAG from the REST API v2.
 type DAG struct {
-	DagID            string            `json:"dag_id"`
-	DagDisplayName   string            `json:"dag_display_name,omitempty"`
-	Description      *string           `json:"description"`
-	FileToken        string            `json:"file_token"`
-	Fileloc          string            `json:"fileloc"`
-	IsPaused         bool              `json:"is_paused"`
-	IsActive         bool              `json:"is_active"`
-	IsSubdag         bool              `json:"is_subdag"`
-	LastParsedTime   *string           `json:"last_parsed_time"`
-	LastPickled      *string           `json:"last_pickled"`
-	LastExpiredTime  *string           `json:"last_expired"`
-	SchedulerLock    *string           `json:"scheduler_lock"`
-	PickleID         *string           `json:"pickle_id"`
-	DefaultView      string            `json:"default_view"`
-	Owners           []string          `json:"owners"`
-	Tags             []Tag             `json:"tags"`
-	ScheduleInterval *ScheduleInterval `json:"schedule_interval"`
-	TimetableDesc    *string           `json:"timetable_description"`
-	NextDagRun       *string           `json:"next_dagrun"`
-	NextDagRunTime   *string           `json:"next_dagrun_data_interval_start"`
-	MaxActiveRuns    int               `json:"max_active_runs"`
-	MaxActiveTasks   int               `json:"max_active_tasks"`
-	HasTaskConcur    bool              `json:"has_task_concurrency_limits"`
-	HasImportErrors  bool              `json:"has_import_errors"`
+	DagID                       string  `json:"dag_id"`
+	DagDisplayName              string  `json:"dag_display_name,omitempty"`
+	Description                 *string `json:"description"`
+	Fileloc                     string  `json:"fileloc"`
+	RelativeFileloc             *string `json:"relative_fileloc,omitempty"`
+	IsPaused                    bool    `json:"is_paused"`
+	IsStale                     bool    `json:"is_stale"`
+	LastParsedTime              *string `json:"last_parsed_time"`
+	LastExpired                 *string `json:"last_expired"`
+	BundleName                  *string `json:"bundle_name,omitempty"`
+	BundleVersion               *string `json:"bundle_version,omitempty"`
+	Owners                      []string `json:"owners"`
+	Tags                        []Tag   `json:"tags"`
+	TimetableSummary            *string `json:"timetable_summary"`
+	TimetableDescription        *string `json:"timetable_description"`
+	NextDagrunLogicalDate       *string `json:"next_dagrun_logical_date"`
+	NextDagrunDataIntervalStart *string `json:"next_dagrun_data_interval_start"`
+	MaxActiveRuns               *int    `json:"max_active_runs"`
+	MaxActiveTasks              int     `json:"max_active_tasks"`
+	HasTaskConcur               bool    `json:"has_task_concurrency_limits"`
+	HasImportErrors             bool    `json:"has_import_errors"`
 }
 
-// Tag represents a DAG tag
+// Tag represents a DAG tag.
 type Tag struct {
 	Name string `json:"name"`
 }
 
-// ScheduleInterval represents a DAG's schedule interval
-type ScheduleInterval struct {
-	Type  string `json:"__type"`
-	Value string `json:"value"`
-}
-
-// DAGCollection represents the API response for listing DAGs
+// DAGCollection represents the API response for listing DAGs.
 type DAGCollection struct {
 	DAGs       []DAG `json:"dags"`
 	TotalCount int   `json:"total_entries"`
 }
 
-// Task represents an Airflow task from the REST API
+// Task represents an Airflow task from the REST API v2.
 type Task struct {
 	TaskID              string                 `json:"task_id"`
 	TaskDisplayName     string                 `json:"task_display_name,omitempty"`
 	OperatorName        string                 `json:"operator_name"`
-	ClassName           string                 `json:"class_ref,omitempty"`
 	Pool                string                 `json:"pool"`
 	PoolSlots           int                    `json:"pool_slots"`
-	ExecutionTimeout    *string                `json:"execution_timeout"`
+	ExecutionTimeout    *TimeDelta             `json:"execution_timeout"`
 	TriggerRule         string                 `json:"trigger_rule"`
 	Retries             int                    `json:"retries"`
-	RetryDelay          *RetryDelay            `json:"retry_delay"`
-	RetryExponentialBac bool                   `json:"retry_exponential_backoff"`
+	RetryDelay          *TimeDelta             `json:"retry_delay"`
+	RetryExponentialBac float64                `json:"retry_exponential_backoff"`
 	PriorityWeight      int                    `json:"priority_weight"`
 	Weight              string                 `json:"weight_rule"`
 	Queue               string                 `json:"queue"`
 	DownstreamTaskIDs   []string               `json:"downstream_task_ids"`
-	UpstreamTaskIDs     []string               `json:"upstream_task_ids"`
 	DependsOnPast       bool                   `json:"depends_on_past"`
 	WaitForDownstream   bool                   `json:"wait_for_downstream"`
 	StartDate           *string                `json:"start_date"`
@@ -80,92 +76,81 @@ type Task struct {
 	UIColor             string                 `json:"ui_color"`
 	UIFgcolor           string                 `json:"ui_fgcolor"`
 	TemplateFields      []string               `json:"template_fields"`
-	ExtraLinks          []ExtraLink            `json:"extra_links"`
-	SubDag              *SubDAG                `json:"sub_dag,omitempty"`
 	Params              map[string]interface{} `json:"params,omitempty"`
 }
 
-// RetryDelay represents a task's retry delay configuration
-type RetryDelay struct {
-	Type    string `json:"__type"`
-	Days    int    `json:"days"`
-	Seconds int    `json:"seconds"`
-	Micros  int    `json:"microseconds"`
+// TimeDelta represents a duration value in the Airflow API v2.
+type TimeDelta struct {
+	Days         int     `json:"days"`
+	Seconds      int     `json:"seconds"`
+	Microseconds int     `json:"microseconds"`
+	Type         *string `json:"__type,omitempty"`
 }
 
-// ExtraLink represents an extra link on a task
-type ExtraLink struct {
-	ClassRef string `json:"class_ref"`
-}
-
-// SubDAG represents a sub-DAG reference
-type SubDAG struct {
-	DagID string `json:"dag_id"`
-}
-
-// TaskCollection represents the API response for listing tasks
+// TaskCollection represents the API response for listing tasks.
 type TaskCollection struct {
 	Tasks      []Task `json:"tasks"`
 	TotalCount int    `json:"total_entries"`
 }
 
-// DAGRun represents an Airflow DAG run from the REST API
+// DAGRun represents an Airflow DAG run from the REST API v2.
 type DAGRun struct {
 	DagRunID          string                 `json:"dag_run_id"`
 	DagID             string                 `json:"dag_id"`
-	LogicalDate       string                 `json:"logical_date"`
-	ExecutionDate     string                 `json:"execution_date"`
+	LogicalDate       *string                `json:"logical_date"`
 	StartDate         *string                `json:"start_date"`
 	EndDate           *string                `json:"end_date"`
 	DataIntervalStart *string                `json:"data_interval_start"`
 	DataIntervalEnd   *string                `json:"data_interval_end"`
+	RunAfter          string                 `json:"run_after"`
 	LastSchedulingDec *string                `json:"last_scheduling_decision"`
 	RunType           string                 `json:"run_type"`
 	State             string                 `json:"state"`
-	ExternalTrigger   bool                   `json:"external_trigger"`
 	Conf              map[string]interface{} `json:"conf"`
 	Note              *string                `json:"note"`
 }
 
-// DAGRunCollection represents the API response for listing DAG runs
+// DAGRunCollection represents the API response for listing DAG runs.
 type DAGRunCollection struct {
 	DagRuns    []DAGRun `json:"dag_runs"`
-	TotalCount int      `json:"total_entries"`
+	TotalCount *int     `json:"total_entries"`
 }
 
-// Dataset represents an Airflow Dataset from the REST API (Airflow 2.4+)
-type Dataset struct {
+// Asset represents an Airflow Asset from the REST API v2 (formerly Dataset).
+type Asset struct {
 	ID             int                    `json:"id"`
+	Name           string                 `json:"name"`
 	URI            string                 `json:"uri"`
+	Group          string                 `json:"group"`
 	Extra          map[string]interface{} `json:"extra"`
 	CreatedAt      string                 `json:"created_at"`
 	UpdatedAt      string                 `json:"updated_at"`
-	ConsumingDags  []DagRef               `json:"consuming_dags"`
+	ScheduledDags  []DagRef               `json:"scheduled_dags"`
 	ProducingTasks []TaskRef              `json:"producing_tasks"`
 }
 
-// DagRef represents a reference to a DAG
+// DagRef represents a reference to a DAG.
 type DagRef struct {
 	DagID string `json:"dag_id"`
 }
 
-// TaskRef represents a reference to a task
+// TaskRef represents a reference to a task.
 type TaskRef struct {
 	DagID  string `json:"dag_id"`
 	TaskID string `json:"task_id"`
 }
 
-// DatasetCollection represents the API response for listing datasets
-type DatasetCollection struct {
-	Datasets   []Dataset `json:"datasets"`
-	TotalCount int       `json:"total_entries"`
+// AssetCollection represents the API response for listing assets.
+type AssetCollection struct {
+	Assets     []Asset `json:"assets"`
+	TotalCount int     `json:"total_entries"`
 }
 
-// DatasetEvent represents a dataset event from the REST API
-type DatasetEvent struct {
+// AssetEvent represents an asset event from the REST API v2.
+type AssetEvent struct {
 	ID             int                    `json:"id"`
-	DatasetID      int                    `json:"dataset_id"`
-	DatasetURI     string                 `json:"dataset_uri"`
+	AssetID        int                    `json:"asset_id"`
+	URI            *string                `json:"uri"`
 	SourceDagID    *string                `json:"source_dag_id"`
 	SourceTaskID   *string                `json:"source_task_id"`
 	SourceRunID    *string                `json:"source_run_id"`
@@ -175,30 +160,30 @@ type DatasetEvent struct {
 	Extra          map[string]interface{} `json:"extra"`
 }
 
-// DatasetEventCollection represents the API response for listing dataset events
-type DatasetEventCollection struct {
-	DatasetEvents []DatasetEvent `json:"dataset_events"`
-	TotalCount    int            `json:"total_entries"`
+// AssetEventCollection represents the API response for listing asset events.
+type AssetEventCollection struct {
+	AssetEvents []AssetEvent `json:"asset_events"`
+	TotalCount  int          `json:"total_entries"`
 }
 
-// APIError represents an error response from the Airflow API
+// APIError represents an error response from the Airflow API v2.
 type APIError struct {
-	Detail string `json:"detail"`
-	Status int    `json:"status"`
-	Title  string `json:"title"`
-	Type   string `json:"type"`
+	Detail interface{} `json:"detail"`
 }
 
-// ClientConfig holds configuration for the Airflow API client
+// ClientConfig holds configuration for the Airflow API client.
 type ClientConfig struct {
-	BaseURL  string
-	Username string
-	Password string
-	APIToken string
-	Timeout  time.Duration
+	BaseURL       string
+	Username      string
+	Password      string
+	APIToken      string
+	Timeout       time.Duration
+	TLSSkipVerify bool
+	CACertPath    string
+	CACertDirs    []string
 }
 
-// Client is an Airflow REST API client
+// Client is an Airflow REST API v2 client.
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
@@ -207,27 +192,194 @@ type Client struct {
 	apiToken   string
 }
 
-// NewClient creates a new Airflow API client
-func NewClient(config ClientConfig) *Client {
+// NewClient creates a new Airflow API client.
+func NewClient(config ClientConfig) (*Client, error) {
 	timeout := config.Timeout
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
 
-	return &Client{
-		baseURL: config.BaseURL,
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
-		username: config.Username,
-		password: config.Password,
-		apiToken: config.APIToken,
+	httpClient := &http.Client{Timeout: timeout}
+	useHTTPS := strings.HasPrefix(strings.ToLower(config.BaseURL), "https://")
+	if useHTTPS || config.TLSSkipVerify || config.CACertPath != "" || len(config.CACertDirs) > 0 {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		tlsConfig, err := configureTLS(
+			config.TLSSkipVerify,
+			config.CACertPath,
+			resolveCACertDirs(config.CACertDirs),
+		)
+		if err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig = tlsConfig
+		httpClient.Transport = transport
 	}
+
+	return &Client{
+		baseURL:    strings.TrimSuffix(config.BaseURL, "/"),
+		httpClient: httpClient,
+		username:   config.Username,
+		password:   config.Password,
+		apiToken:   config.APIToken,
+	}, nil
 }
 
-// doRequest performs an HTTP request with authentication
+func configureTLS(tlsSkipVerify bool, caCertPath string, caCertDirs []string) (*tls.Config, error) {
+	tlsConfig := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: tlsSkipVerify, //nolint:gosec // User-configured option
+	}
+
+	rootCAs, err := x509.SystemCertPool()
+	if err != nil {
+		rootCAs = x509.NewCertPool()
+	}
+
+	if caCertPath != "" {
+		count, err := appendCertsFromPath(rootCAs, caCertPath)
+		if err != nil {
+			return nil, err
+		}
+		if count == 0 {
+			return nil, fmt.Errorf("no CA certificates found at %s", caCertPath)
+		}
+	}
+
+	for _, dir := range caCertDirs {
+		if _, err := appendCertsFromPathIfExists(rootCAs, dir); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(caCertDirs) > 0 || caCertPath != "" {
+		tlsConfig.RootCAs = rootCAs
+	}
+
+	return tlsConfig, nil
+}
+
+func resolveCACertDirs(configured []string) []string {
+	seen := make(map[string]struct{}, len(configured)+4)
+	dirs := make([]string, 0, len(configured)+4)
+
+	add := func(path string) {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			return
+		}
+		if _, ok := seen[path]; ok {
+			return
+		}
+		seen[path] = struct{}{}
+		dirs = append(dirs, path)
+	}
+
+	for _, dir := range configured {
+		add(dir)
+	}
+
+	if sslCertDir := os.Getenv("SSL_CERT_DIR"); sslCertDir != "" {
+		for _, dir := range splitSSLCertDir(sslCertDir) {
+			add(dir)
+		}
+	}
+
+	add("/etc/ssl/custom-root-ca")
+	add("/etc/ssl/custom-inter-ca")
+
+	return dirs
+}
+
+func splitSSLCertDir(value string) []string {
+	if strings.Contains(value, ":") {
+		parts := strings.Split(value, ":")
+		dirs := make([]string, 0, len(parts))
+		for _, part := range parts {
+			part = strings.TrimSpace(part)
+			if part != "" {
+				dirs = append(dirs, part)
+			}
+		}
+		return dirs
+	}
+
+	return filepath.SplitList(value)
+}
+
+func appendCertsFromPathIfExists(pool *x509.CertPool, path string) (int, error) {
+	_, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("reading CA certificate path %s: %w", path, err)
+	}
+
+	return appendCertsFromPath(pool, path)
+}
+
+func appendCertsFromPath(pool *x509.CertPool, path string) (int, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, fmt.Errorf("reading CA certificate path %s: %w", path, err)
+	}
+
+	if info.IsDir() {
+		return appendCertsFromDir(pool, path)
+	}
+
+	if err := appendCertsFromFile(pool, path); err != nil {
+		return 0, err
+	}
+
+	return 1, nil
+}
+
+func appendCertsFromDir(pool *x509.CertPool, dir string) (int, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, fmt.Errorf("reading CA certificate directory %s: %w", dir, err)
+	}
+
+	loaded := 0
+	for _, entry := range entries {
+		certPath := filepath.Join(dir, entry.Name())
+		if entry.IsDir() {
+			count, err := appendCertsFromDir(pool, certPath)
+			if err != nil {
+				return loaded, err
+			}
+			loaded += count
+			continue
+		}
+
+		if err := appendCertsFromFile(pool, certPath); err != nil {
+			return loaded, err
+		}
+		loaded++
+	}
+
+	return loaded, nil
+}
+
+func appendCertsFromFile(pool *x509.CertPool, path string) error {
+	cert, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading CA certificate %s: %w", path, err)
+	}
+	if !pool.AppendCertsFromPEM(cert) {
+		return fmt.Errorf("failed to parse CA certificate at %s", path)
+	}
+	return nil
+}
+
+func (c *Client) apiPath(path string) string {
+	return apiBasePath + path
+}
+
+// doRequest performs an HTTP request with authentication.
 func (c *Client) doRequest(ctx context.Context, method, path string, query url.Values) ([]byte, error) {
-	reqURL := fmt.Sprintf("%s%s", c.baseURL, path)
+	reqURL := c.baseURL + path
 	if len(query) > 0 {
 		reqURL = fmt.Sprintf("%s?%s", reqURL, query.Encode())
 	}
@@ -237,7 +389,6 @@ func (c *Client) doRequest(ctx context.Context, method, path string, query url.V
 		return nil, fmt.Errorf("creating request: %w", err)
 	}
 
-	// Set authentication
 	if c.apiToken != "" {
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.apiToken))
 	} else if c.username != "" {
@@ -260,8 +411,8 @@ func (c *Client) doRequest(ctx context.Context, method, path string, query url.V
 
 	if resp.StatusCode >= 400 {
 		var apiErr APIError
-		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Detail != "" {
-			return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, apiErr.Detail)
+		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Detail != nil {
+			return nil, fmt.Errorf("API error (status %d): %v", resp.StatusCode, apiErr.Detail)
 		}
 		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
 	}
@@ -269,7 +420,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, query url.V
 	return body, nil
 }
 
-// ListDAGs returns all DAGs from Airflow
+// ListDAGs returns all DAGs from Airflow.
 func (c *Client) ListDAGs(ctx context.Context, onlyActive bool) ([]DAG, error) {
 	var allDAGs []DAG
 	limit := 100
@@ -281,10 +432,11 @@ func (c *Client) ListDAGs(ctx context.Context, onlyActive bool) ([]DAG, error) {
 		query.Set("offset", fmt.Sprintf("%d", offset))
 
 		if onlyActive {
-			query.Set("only_active", "true")
+			query.Set("paused", "false")
+			query.Set("exclude_stale", "true")
 		}
 
-		body, err := c.doRequest(ctx, http.MethodGet, "/api/v1/dags", query)
+		body, err := c.doRequest(ctx, http.MethodGet, c.apiPath("/dags"), query)
 		if err != nil {
 			return nil, err
 		}
@@ -296,7 +448,6 @@ func (c *Client) ListDAGs(ctx context.Context, onlyActive bool) ([]DAG, error) {
 
 		allDAGs = append(allDAGs, collection.DAGs...)
 
-		// Check if we have more pages
 		if len(collection.DAGs) < limit {
 			break
 		}
@@ -306,9 +457,9 @@ func (c *Client) ListDAGs(ctx context.Context, onlyActive bool) ([]DAG, error) {
 	return allDAGs, nil
 }
 
-// GetDAG returns a specific DAG by ID
+// GetDAG returns a specific DAG by ID.
 func (c *Client) GetDAG(ctx context.Context, dagID string) (*DAG, error) {
-	path := fmt.Sprintf("/api/v1/dags/%s", url.PathEscape(dagID))
+	path := fmt.Sprintf("%s/dags/%s", apiBasePath, url.PathEscape(dagID))
 
 	body, err := c.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -323,9 +474,9 @@ func (c *Client) GetDAG(ctx context.Context, dagID string) (*DAG, error) {
 	return &dag, nil
 }
 
-// ListTasks returns all tasks for a specific DAG
+// ListTasks returns all tasks for a specific DAG.
 func (c *Client) ListTasks(ctx context.Context, dagID string) ([]Task, error) {
-	path := fmt.Sprintf("/api/v1/dags/%s/tasks", url.PathEscape(dagID))
+	path := fmt.Sprintf("%s/dags/%s/tasks", apiBasePath, url.PathEscape(dagID))
 
 	body, err := c.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -340,18 +491,17 @@ func (c *Client) ListTasks(ctx context.Context, dagID string) ([]Task, error) {
 	return collection.Tasks, nil
 }
 
-// ListDAGRuns returns DAG runs for a specific DAG within the specified number of days
+// ListDAGRuns returns DAG runs for a specific DAG within the specified number of days.
 func (c *Client) ListDAGRuns(ctx context.Context, dagID string, days int) ([]DAGRun, error) {
-	path := fmt.Sprintf("/api/v1/dags/%s/dagRuns", url.PathEscape(dagID))
+	path := fmt.Sprintf("%s/dags/%s/dagRuns", apiBasePath, url.PathEscape(dagID))
 
 	query := url.Values{}
 	query.Set("limit", "100")
-	query.Set("order_by", "-execution_date")
+	query.Set("order_by", "-logical_date")
 
-	// Filter by execution date if days is specified
 	if days > 0 {
 		startDate := time.Now().AddDate(0, 0, -days).Format(time.RFC3339)
-		query.Set("execution_date_gte", startDate)
+		query.Set("logical_date_gte", startDate)
 	}
 
 	body, err := c.doRequest(ctx, http.MethodGet, path, query)
@@ -367,9 +517,9 @@ func (c *Client) ListDAGRuns(ctx context.Context, dagID string, days int) ([]DAG
 	return collection.DagRuns, nil
 }
 
-// ListDatasets returns all datasets from Airflow (requires Airflow 2.4+)
-func (c *Client) ListDatasets(ctx context.Context) ([]Dataset, error) {
-	var allDatasets []Dataset
+// ListAssets returns all assets from Airflow.
+func (c *Client) ListAssets(ctx context.Context) ([]Asset, error) {
+	var allAssets []Asset
 	limit := 100
 	offset := 0
 
@@ -378,44 +528,43 @@ func (c *Client) ListDatasets(ctx context.Context) ([]Dataset, error) {
 		query.Set("limit", fmt.Sprintf("%d", limit))
 		query.Set("offset", fmt.Sprintf("%d", offset))
 
-		body, err := c.doRequest(ctx, http.MethodGet, "/api/v1/datasets", query)
+		body, err := c.doRequest(ctx, http.MethodGet, c.apiPath("/assets"), query)
 		if err != nil {
 			return nil, err
 		}
 
-		var collection DatasetCollection
+		var collection AssetCollection
 		if err := json.Unmarshal(body, &collection); err != nil {
-			return nil, fmt.Errorf("parsing datasets response: %w", err)
+			return nil, fmt.Errorf("parsing assets response: %w", err)
 		}
 
-		allDatasets = append(allDatasets, collection.Datasets...)
+		allAssets = append(allAssets, collection.Assets...)
 
-		// Check if we have more pages
-		if len(collection.Datasets) < limit {
+		if len(collection.Assets) < limit {
 			break
 		}
 		offset += limit
 	}
 
-	return allDatasets, nil
+	return allAssets, nil
 }
 
-// GetDatasetEvents returns events for a specific dataset
-func (c *Client) GetDatasetEvents(ctx context.Context, datasetURI string) ([]DatasetEvent, error) {
+// GetAssetEvents returns events for a specific asset.
+func (c *Client) GetAssetEvents(ctx context.Context, assetID int) ([]AssetEvent, error) {
 	query := url.Values{}
-	query.Set("dataset_uri", datasetURI)
+	query.Set("asset_id", fmt.Sprintf("%d", assetID))
 	query.Set("limit", "100")
 	query.Set("order_by", "-timestamp")
 
-	body, err := c.doRequest(ctx, http.MethodGet, "/api/v1/datasetEvents", query)
+	body, err := c.doRequest(ctx, http.MethodGet, c.apiPath("/assets/events"), query)
 	if err != nil {
 		return nil, err
 	}
 
-	var collection DatasetEventCollection
+	var collection AssetEventCollection
 	if err := json.Unmarshal(body, &collection); err != nil {
-		return nil, fmt.Errorf("parsing dataset events response: %w", err)
+		return nil, fmt.Errorf("parsing asset events response: %w", err)
 	}
 
-	return collection.DatasetEvents, nil
+	return collection.AssetEvents, nil
 }

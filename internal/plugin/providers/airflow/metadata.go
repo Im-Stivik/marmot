@@ -3,13 +3,15 @@ package airflow
 // AirflowDAGFields represents Airflow DAG-specific metadata fields
 // +marmot:metadata
 type AirflowDAGFields struct {
-	DagID            string  `json:"dag_id" metadata:"dag_id" description:"Unique DAG identifier"`
-	Description      string  `json:"description" metadata:"description" description:"DAG description"`
-	FilePath         string  `json:"file_path" metadata:"file_path" description:"Path to DAG definition file"`
-	ScheduleInterval string  `json:"schedule_interval" metadata:"schedule_interval" description:"DAG schedule (cron expression or preset)"`
-	IsPaused         bool    `json:"is_paused" metadata:"is_paused" description:"Whether DAG is paused"`
-	IsActive         bool    `json:"is_active" metadata:"is_active" description:"Whether DAG is active"`
-	Owners           string  `json:"owners" metadata:"owners" description:"DAG owners (comma-separated)"`
+	DagID                string  `json:"dag_id" metadata:"dag_id" description:"Unique DAG identifier"`
+	Description          string  `json:"description" metadata:"description" description:"DAG description"`
+	FilePath             string  `json:"file_path" metadata:"file_path" description:"Path to DAG definition file"`
+	ScheduleInterval     string  `json:"schedule_interval" metadata:"schedule_interval" description:"DAG schedule summary (from timetable_summary)"`
+	TimetableSummary     string  `json:"timetable_summary" metadata:"timetable_summary" description:"DAG timetable summary"`
+	TimetableDescription string  `json:"timetable_description" metadata:"timetable_description" description:"Human-readable timetable description"`
+	IsPaused             bool    `json:"is_paused" metadata:"is_paused" description:"Whether DAG is paused"`
+	IsStale              bool    `json:"is_stale" metadata:"is_stale" description:"Whether DAG is stale (removed or outdated)"`
+	Owners               string  `json:"owners" metadata:"owners" description:"DAG owners (comma-separated)"`
 	LastRunState     string  `json:"last_run_state" metadata:"last_run_state" description:"State of the last DAG run (success, failed, running)"`
 	LastRunID        string  `json:"last_run_id" metadata:"last_run_id" description:"ID of the last DAG run"`
 	LastRunDate      string  `json:"last_run_date" metadata:"last_run_date" description:"Execution date of the last DAG run"`
@@ -46,7 +48,7 @@ type AirflowDatasetFields struct {
 type AirflowDAGRunFields struct {
 	DagRunID      string `json:"dag_run_id" metadata:"dag_run_id" description:"Unique identifier for the DAG run"`
 	State         string `json:"state" metadata:"state" description:"Run state (queued, running, success, failed)"`
-	ExecutionDate string `json:"execution_date" metadata:"execution_date" description:"Logical execution date"`
+	LogicalDate string `json:"logical_date" metadata:"logical_date" description:"Logical execution date"`
 	StartDate     string `json:"start_date" metadata:"start_date" description:"Actual start time of the run"`
 	EndDate       string `json:"end_date" metadata:"end_date" description:"End time of the run"`
 	RunType       string `json:"run_type" metadata:"run_type" description:"Type of run (scheduled, manual, backfill)"`

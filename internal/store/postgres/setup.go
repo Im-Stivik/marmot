@@ -56,6 +56,11 @@ func (s *Setup) Initialize(ctx context.Context) error {
 		return fmt.Errorf("loading migrations: %w", err)
 	}
 
+	// Normalize CRLF so tern's ---- tern: disable-tx ---- directive matches.
+	// Windows checkouts can leave \r in embedded SQL, which breaks the $ anchor
+	// in tern's regex and causes CREATE INDEX CONCURRENTLY to run in a transaction.
+	normalizeMigrationLineEndings(migrator)
+
 	if err := s.seedVersionFromLegacy(ctx, conn.Conn(), migrator); err != nil {
 		return fmt.Errorf("seeding version from legacy table: %w", err)
 	}
@@ -154,4 +159,16 @@ func (s *Setup) seedVersionFromLegacy(ctx context.Context, conn *pgx.Conn, migra
 
 	log.Info().Msg("Legacy schema_migrations table renamed to schema_migrations_legacy")
 	return nil
+}
+
+func normalizeMigrationLineEndings(m *migrate.Migrator) {
+	for _, migration := range m.Migrations {
+		if migration == nil {
+			continue
+		}
+		migration.UpSQL = strings.ReplaceAll(migration.UpSQL, "\r\n", "\n")
+		migration.UpSQL = strings.ReplaceAll(migration.UpSQL, "\r", "\n")
+		migration.DownSQL = strings.ReplaceAll(migration.DownSQL, "\r\n", "\n")
+		migration.DownSQL = strings.ReplaceAll(migration.DownSQL, "\r", "\n")
+	}
 }

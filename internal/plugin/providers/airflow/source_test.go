@@ -82,32 +82,29 @@ func TestSource_Validate(t *testing.T) {
 }
 
 func TestSource_Discover(t *testing.T) {
-	// Create a mock Airflow server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
-		case "/api/v1/dags":
+		case "/api/v2/dags":
+			schedule := "0 0 * * *"
 			response := DAGCollection{
 				DAGs: []DAG{
 					{
-						DagID:    "example_dag",
-						Fileloc:  "/opt/airflow/dags/example.py",
-						IsPaused: false,
-						IsActive: true,
-						Owners:   []string{"airflow"},
-						Tags:     []Tag{{Name: "example"}},
-						ScheduleInterval: &ScheduleInterval{
-							Type:  "cron",
-							Value: "0 0 * * *",
-						},
+						DagID:            "example_dag",
+						Fileloc:          "/opt/airflow/dags/example.py",
+						IsPaused:         false,
+						IsStale:          false,
+						Owners:           []string{"airflow"},
+						Tags:             []Tag{{Name: "example"}},
+						TimetableSummary: &schedule,
 					},
 				},
 				TotalCount: 1,
 			}
 			_ = json.NewEncoder(w).Encode(response)
 
-		case "/api/v1/dags/example_dag/tasks":
+		case "/api/v2/dags/example_dag/tasks":
 			response := TaskCollection{
 				Tasks: []Task{
 					{
@@ -127,29 +124,32 @@ func TestSource_Discover(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(response)
 
-		case "/api/v1/dags/example_dag/dagRuns":
+		case "/api/v2/dags/example_dag/dagRuns":
+			logicalDate := "2024-01-15T00:00:00+00:00"
 			response := DAGRunCollection{
 				DagRuns: []DAGRun{
 					{
-						DagRunID:      "run_1",
-						DagID:         "example_dag",
-						State:         "success",
-						ExecutionDate: "2024-01-15T00:00:00+00:00",
+						DagRunID:    "run_1",
+						DagID:       "example_dag",
+						State:       "success",
+						LogicalDate: &logicalDate,
+						RunAfter:    logicalDate,
 					},
 				},
-				TotalCount: 1,
+				TotalCount: intPtr(1),
 			}
 			_ = json.NewEncoder(w).Encode(response)
 
-		case "/api/v1/datasets":
-			response := DatasetCollection{
-				Datasets: []Dataset{
+		case "/api/v2/assets":
+			response := AssetCollection{
+				Assets: []Asset{
 					{
 						ID:        1,
+						Name:      "bucket-data",
 						URI:       "s3://bucket/data.parquet",
 						CreatedAt: "2024-01-01T00:00:00+00:00",
 						UpdatedAt: "2024-01-15T00:00:00+00:00",
-						ConsumingDags: []DagRef{
+						ScheduledDags: []DagRef{
 							{DagID: "example_dag"},
 						},
 						ProducingTasks: []TaskRef{
@@ -184,10 +184,8 @@ func TestSource_Discover(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	// Should have: 1 DAG (Pipeline) + 2 Tasks + 1 Dataset = 4 assets
 	assert.Len(t, result.Assets, 4)
 
-	// Verify Pipeline asset
 	var pipelineAsset *struct {
 		Name string
 		Type string
@@ -204,7 +202,6 @@ func TestSource_Discover(t *testing.T) {
 	require.NotNil(t, pipelineAsset)
 	assert.Equal(t, "example_dag", pipelineAsset.Name)
 
-	// Verify Task assets
 	taskCount := 0
 	for _, a := range result.Assets {
 		if a.Type == "Task" {
@@ -213,13 +210,12 @@ func TestSource_Discover(t *testing.T) {
 	}
 	assert.Equal(t, 2, taskCount)
 
-	// Verify Dataset asset (S3 bucket)
 	var datasetAsset *struct {
 		Name string
 		Type string
 	}
 	for _, a := range result.Assets {
-		if a.Type == "Bucket" { // S3 URI creates Bucket type
+		if a.Type == "Bucket" {
 			datasetAsset = &struct {
 				Name string
 				Type string
@@ -228,14 +224,8 @@ func TestSource_Discover(t *testing.T) {
 		}
 	}
 	require.NotNil(t, datasetAsset)
-	assert.Equal(t, "bucket", datasetAsset.Name) // Name is just the bucket name
+	assert.Equal(t, "bucket", datasetAsset.Name)
 
-	// Verify lineage edges
-	// Should have:
-	// - 2 DAG contains task (example_dag -> task_1, example_dag -> task_2)
-	// - 1 task dependency (task_1 -> task_2)
-	// - 1 dataset triggers DAG (dataset -> example_dag)
-	// - 1 task produces dataset (producer_dag.produce_task -> dataset)
 	assert.Len(t, result.Lineage, 5)
 }
 
@@ -244,21 +234,21 @@ func TestSource_DiscoverWithFilter(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
-		case "/api/v1/dags":
+		case "/api/v2/dags":
 			response := DAGCollection{
 				DAGs: []DAG{
-					{DagID: "analytics_daily", IsActive: true},
-					{DagID: "analytics_hourly", IsActive: true},
-					{DagID: "test_dag", IsActive: true},
-					{DagID: "other_dag", IsActive: true},
+					{DagID: "analytics_daily", IsStale: false},
+					{DagID: "analytics_hourly", IsStale: false},
+					{DagID: "test_dag", IsStale: false},
+					{DagID: "other_dag", IsStale: false},
 				},
 				TotalCount: 4,
 			}
 			_ = json.NewEncoder(w).Encode(response)
 
-		case "/api/v1/datasets":
-			response := DatasetCollection{
-				Datasets:   []Dataset{},
+		case "/api/v2/assets":
+			response := AssetCollection{
+				Assets:     []Asset{},
 				TotalCount: 0,
 			}
 			_ = json.NewEncoder(w).Encode(response)
@@ -291,7 +281,6 @@ func TestSource_DiscoverWithFilter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
-	// Discover returns all 4 DAGs; central filter narrows to 2
 	plugin.FilterDiscoveryResult(result, config)
 	assert.Len(t, result.Assets, 2)
 
@@ -302,18 +291,21 @@ func TestSource_DiscoverWithFilter(t *testing.T) {
 
 func TestClient_ListDAGs(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Verify auth header
 		user, pass, ok := r.BasicAuth()
 		if !ok || user != "admin" || pass != "password" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
 
+		assert.Equal(t, "/api/v2/dags", r.URL.Path)
+		assert.Equal(t, "false", r.URL.Query().Get("paused"))
+		assert.Equal(t, "true", r.URL.Query().Get("exclude_stale"))
+
 		w.Header().Set("Content-Type", "application/json")
 		response := DAGCollection{
 			DAGs: []DAG{
-				{DagID: "dag_1", IsActive: true},
-				{DagID: "dag_2", IsActive: true},
+				{DagID: "dag_1", IsStale: false},
+				{DagID: "dag_2", IsStale: false},
 			},
 			TotalCount: 2,
 		}
@@ -321,27 +313,31 @@ func TestClient_ListDAGs(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(ClientConfig{
+	client, err := NewClient(ClientConfig{
 		BaseURL:  server.URL,
 		Username: "admin",
 		Password: "password",
 	})
+	require.NoError(t, err)
 
 	dags, err := client.ListDAGs(context.Background(), true)
 	require.NoError(t, err)
 	assert.Len(t, dags, 2)
 }
 
-func TestClient_ListDatasets(t *testing.T) {
+func TestClient_ListAssets(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v2/assets", r.URL.Path)
+
 		w.Header().Set("Content-Type", "application/json")
-		response := DatasetCollection{
-			Datasets: []Dataset{
+		response := AssetCollection{
+			Assets: []Asset{
 				{
 					ID:        1,
+					Name:      "dataset1",
 					URI:       "s3://bucket/dataset1",
 					CreatedAt: "2024-01-01T00:00:00+00:00",
-					ConsumingDags: []DagRef{
+					ScheduledDags: []DagRef{
 						{DagID: "consumer_dag"},
 					},
 					ProducingTasks: []TaskRef{
@@ -355,17 +351,18 @@ func TestClient_ListDatasets(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(ClientConfig{
+	client, err := NewClient(ClientConfig{
 		BaseURL:  server.URL,
 		APIToken: "my-token",
 	})
-
-	datasets, err := client.ListDatasets(context.Background())
 	require.NoError(t, err)
-	assert.Len(t, datasets, 1)
-	assert.Equal(t, "s3://bucket/dataset1", datasets[0].URI)
-	assert.Len(t, datasets[0].ConsumingDags, 1)
-	assert.Len(t, datasets[0].ProducingTasks, 1)
+
+	assets, err := client.ListAssets(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, assets, 1)
+	assert.Equal(t, "s3://bucket/dataset1", assets[0].URI)
+	assert.Len(t, assets[0].ScheduledDags, 1)
+	assert.Len(t, assets[0].ProducingTasks, 1)
 }
 
 func TestClient_APIError(t *testing.T) {
@@ -374,20 +371,18 @@ func TestClient_APIError(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		response := APIError{
 			Detail: "DAG not found",
-			Status: 404,
-			Title:  "Not Found",
-			Type:   "about:blank",
 		}
 		_ = json.NewEncoder(w).Encode(response)
 	}))
 	defer server.Close()
 
-	client := NewClient(ClientConfig{
+	client, err := NewClient(ClientConfig{
 		BaseURL:  server.URL,
 		APIToken: "token",
 	})
+	require.NoError(t, err)
 
-	_, err := client.GetDAG(context.Background(), "nonexistent")
+	_, err = client.GetDAG(context.Background(), "nonexistent")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "DAG not found")
 }
@@ -402,18 +397,16 @@ func TestCreateDAGAsset(t *testing.T) {
 	}
 
 	description := "Test DAG description"
+	schedule := "0 0 * * *"
 	dag := DAG{
-		DagID:       "test_dag",
-		Description: &description,
-		Fileloc:     "/opt/airflow/dags/test.py",
-		IsPaused:    false,
-		IsActive:    true,
-		Owners:      []string{"admin", "analyst"},
-		Tags:        []Tag{{Name: "etl"}, {Name: "daily"}},
-		ScheduleInterval: &ScheduleInterval{
-			Type:  "cron",
-			Value: "0 0 * * *",
-		},
+		DagID:            "test_dag",
+		Description:      &description,
+		Fileloc:          "/opt/airflow/dags/test.py",
+		IsPaused:         false,
+		IsStale:          false,
+		Owners:           []string{"admin", "analyst"},
+		Tags:             []Tag{{Name: "etl"}, {Name: "daily"}},
+		TimetableSummary: &schedule,
 	}
 
 	asset := s.createDAGAsset(dag)
@@ -424,13 +417,13 @@ func TestCreateDAGAsset(t *testing.T) {
 	assert.Equal(t, "Test DAG description", *asset.Description)
 	assert.Contains(t, *asset.MRN, "mrn://pipeline/airflow/test_dag")
 
-	// Check metadata
 	assert.Equal(t, "test_dag", asset.Metadata["dag_id"])
 	assert.Equal(t, "/opt/airflow/dags/test.py", asset.Metadata["file_path"])
 	assert.Equal(t, "0 0 * * *", asset.Metadata["schedule_interval"])
+	assert.Equal(t, "0 0 * * *", asset.Metadata["timetable_summary"])
 	assert.Equal(t, "admin, analyst", asset.Metadata["owners"])
+	assert.Equal(t, false, asset.Metadata["is_stale"])
 
-	// Check tags (only config tags, not DAG tags from Airflow)
 	assert.Equal(t, []string{"test-tag"}, asset.Tags)
 }
 
@@ -459,7 +452,6 @@ func TestCreateTaskAsset(t *testing.T) {
 	assert.Contains(t, asset.Providers, "Airflow")
 	assert.Contains(t, *asset.MRN, "mrn://task/airflow/my_dag.extract_data")
 
-	// Check metadata
 	assert.Equal(t, "extract_data", asset.Metadata["task_id"])
 	assert.Equal(t, "my_dag", asset.Metadata["dag_id"])
 	assert.Equal(t, "PythonOperator", asset.Metadata["operator_name"])
@@ -467,7 +459,7 @@ func TestCreateTaskAsset(t *testing.T) {
 	assert.Equal(t, "default_pool", asset.Metadata["pool"])
 }
 
-func TestCreateDatasetAsset(t *testing.T) {
+func TestCreateAssetAsset(t *testing.T) {
 	s := &Source{
 		config: &Config{
 			BaseConfig: plugin.BaseConfig{
@@ -476,15 +468,16 @@ func TestCreateDatasetAsset(t *testing.T) {
 		},
 	}
 
-	dataset := Dataset{
+	airflowAsset := Asset{
 		ID:        1,
+		Name:      "my-bucket-data",
 		URI:       "s3://my-bucket/path/to/data.parquet",
 		CreatedAt: "2024-01-01T00:00:00+00:00",
 		UpdatedAt: "2024-01-15T12:00:00+00:00",
 		Extra: map[string]interface{}{
 			"format": "parquet",
 		},
-		ConsumingDags: []DagRef{
+		ScheduledDags: []DagRef{
 			{DagID: "consumer_1"},
 			{DagID: "consumer_2"},
 		},
@@ -493,40 +486,38 @@ func TestCreateDatasetAsset(t *testing.T) {
 		},
 	}
 
-	asset := s.createDatasetAsset(dataset)
+	asset := s.createAssetAsset(airflowAsset)
 
-	// S3 URI should create an S3 Bucket asset with just the bucket name
 	assert.Equal(t, "my-bucket", *asset.Name)
 	assert.Equal(t, "Bucket", asset.Type)
 	assert.Contains(t, asset.Providers, "S3")
 	assert.Contains(t, *asset.MRN, "mrn://bucket/s3/my-bucket")
 
-	// Check metadata
 	assert.Equal(t, "s3://my-bucket/path/to/data.parquet", asset.Metadata["uri"])
 	assert.Equal(t, 2, asset.Metadata["consumer_count"])
 	assert.Equal(t, 1, asset.Metadata["producer_count"])
 	assert.Equal(t, "parquet", asset.Metadata["extra_format"])
+	assert.Equal(t, "my-bucket-data", asset.Metadata["name"])
 
-	// Check tags - only config tags, no hardcoded tags
 	assert.Contains(t, asset.Tags, "data-catalog")
 	assert.NotContains(t, asset.Tags, "airflow-dataset")
 }
 
-func TestCreateDatasetAsset_Kafka(t *testing.T) {
+func TestCreateAssetAsset_Kafka(t *testing.T) {
 	s := &Source{
 		config: &Config{},
 	}
 
-	dataset := Dataset{
+	airflowAsset := Asset{
 		ID:        2,
+		Name:      "user-events",
 		URI:       "kafka://redpanda/user-events",
 		CreatedAt: "2024-01-01T00:00:00+00:00",
 		UpdatedAt: "2024-01-15T12:00:00+00:00",
 	}
 
-	asset := s.createDatasetAsset(dataset)
+	asset := s.createAssetAsset(airflowAsset)
 
-	// Kafka URI should create a Kafka Topic asset
 	assert.Equal(t, "user-events", *asset.Name)
 	assert.Equal(t, "Topic", asset.Type)
 	assert.Contains(t, asset.Providers, "Kafka")
@@ -564,4 +555,8 @@ func TestParseDatasetURI(t *testing.T) {
 			assert.Equal(t, tt.wantName, name)
 		})
 	}
+}
+
+func intPtr(v int) *int {
+	return &v
 }
