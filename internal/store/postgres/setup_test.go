@@ -8,7 +8,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNormalizeMigrationLineEndingsEnablesDisableTx(t *testing.T) {
+func TestPrepareMigrationSQLStripsConcurrentlyAndCRLF(t *testing.T) {
+	t.Parallel()
+
+	input := "---- tern: disable-tx ----\r\nCREATE INDEX CONCURRENTLY IF NOT EXISTS idx_test ON assets(id);\r\nDROP INDEX CONCURRENTLY IF EXISTS idx_test;\r\nREFRESH MATERIALIZED VIEW CONCURRENTLY foo;\r\n"
+	got := prepareMigrationSQL(input)
+
+	assert.NotContains(t, got, "\r")
+	assert.NotContains(t, got, "CONCURRENTLY")
+	assert.Contains(t, got, "---- tern: disable-tx ----\n")
+	assert.Contains(t, got, "CREATE INDEX IF NOT EXISTS idx_test")
+	assert.Contains(t, got, "DROP INDEX IF EXISTS idx_test")
+	assert.Contains(t, got, "REFRESH MATERIALIZED VIEW foo")
+}
+
+func TestPrepareMigrationsMutatesMigratorSQL(t *testing.T) {
 	t.Parallel()
 
 	m := &migrate.Migrator{
@@ -22,13 +36,9 @@ func TestNormalizeMigrationLineEndingsEnablesDisableTx(t *testing.T) {
 		},
 	}
 
-	// Before normalization, tern's $ anchor fails on CRLF.
-	require.Contains(t, m.Migrations[0].UpSQL, "\r\n")
+	prepareMigrations(m)
 
-	normalizeMigrationLineEndings(m)
-
-	assert.NotContains(t, m.Migrations[0].UpSQL, "\r")
-	assert.NotContains(t, m.Migrations[0].DownSQL, "\r")
-	assert.Contains(t, m.Migrations[0].UpSQL, "---- tern: disable-tx ----\n")
-	assert.Contains(t, m.Migrations[0].DownSQL, "---- tern: disable-tx ----\n")
+	require.NotContains(t, m.Migrations[0].UpSQL, "CONCURRENTLY")
+	require.NotContains(t, m.Migrations[0].DownSQL, "CONCURRENTLY")
+	require.NotContains(t, m.Migrations[0].UpSQL, "\r")
 }

@@ -7,10 +7,10 @@ CREATE TABLE IF NOT EXISTS asset_tags (
     PRIMARY KEY (asset_id, tag)
 );
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_tags_tag_prefix
+CREATE INDEX IF NOT EXISTS idx_asset_tags_tag_prefix
 ON asset_tags (tag text_pattern_ops);
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_tags_tag
+CREATE INDEX IF NOT EXISTS idx_asset_tags_tag
 ON asset_tags (tag);
 
 -- Counter cache for summary queries
@@ -21,11 +21,11 @@ CREATE TABLE IF NOT EXISTS summary_counts (
     PRIMARY KEY (dimension, key)
 );
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_summary_counts_dimension
+CREATE INDEX IF NOT EXISTS idx_summary_counts_dimension
 ON summary_counts (dimension);
 
 -- Browse query index
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_search_index_updated_at_browse
+CREATE INDEX IF NOT EXISTS idx_search_index_updated_at_browse
 ON search_index (updated_at DESC);
 
 -- Statement-level asset trigger for insert
@@ -584,9 +584,9 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_search_index_updated_at_browse;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_tags_tag_prefix;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_tags_tag;
-DROP INDEX CONCURRENTLY IF EXISTS idx_summary_counts_dimension;
+DROP INDEX IF EXISTS idx_search_index_updated_at_browse;
+DROP INDEX IF EXISTS idx_asset_tags_tag_prefix;
+DROP INDEX IF EXISTS idx_asset_tags_tag;
+DROP INDEX IF EXISTS idx_summary_counts_dimension;
 DROP TABLE IF EXISTS asset_tags;
 DROP TABLE IF EXISTS summary_counts;

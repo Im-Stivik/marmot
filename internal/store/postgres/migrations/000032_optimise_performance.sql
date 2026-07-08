@@ -42,17 +42,17 @@ CREATE INDEX IF NOT EXISTS idx_search_index_providers ON search_index USING GIN(
 CREATE INDEX IF NOT EXISTS idx_search_index_metadata ON search_index USING GIN(metadata jsonb_path_ops);
 
 -- Asset type filtering with sort
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_search_index_asset_type_updated
+CREATE INDEX IF NOT EXISTS idx_search_index_asset_type_updated
     ON search_index (lower(asset_type), updated_at DESC)
     WHERE type = 'asset';
 
 -- Provider filtering with sort
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_search_index_provider_updated
+CREATE INDEX IF NOT EXISTS idx_search_index_provider_updated
     ON search_index (primary_provider, updated_at DESC)
     WHERE type = 'asset' AND primary_provider IS NOT NULL;
 
 -- Case-insensitive MRN lookups
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_mrn_lower ON assets (LOWER(mrn))
+CREATE INDEX IF NOT EXISTS idx_assets_mrn_lower ON assets (LOWER(mrn))
     WHERE is_stub = FALSE;
 
 -- Asset trigger
@@ -321,27 +321,27 @@ WHERE type = 'asset'
 ANALYZE search_index;
 
 -- Remove old trigram indexes (search_index handles search now)
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_name_trgm;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_mrn_trgm;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_combined_trgm;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_name_trgm_gist;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_mrn_trgm_gist;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_combined_trgm_gist;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_name_gin_trgm;
-DROP INDEX CONCURRENTLY IF EXISTS idx_glossary_name_trgm_gist;
-DROP INDEX CONCURRENTLY IF EXISTS idx_teams_name_trgm_gist;
-DROP INDEX CONCURRENTLY IF EXISTS idx_data_products_name_trgm_gist;
+DROP INDEX IF EXISTS idx_assets_name_trgm;
+DROP INDEX IF EXISTS idx_assets_mrn_trgm;
+DROP INDEX IF EXISTS idx_assets_combined_trgm;
+DROP INDEX IF EXISTS idx_assets_name_trgm_gist;
+DROP INDEX IF EXISTS idx_assets_mrn_trgm_gist;
+DROP INDEX IF EXISTS idx_assets_combined_trgm_gist;
+DROP INDEX IF EXISTS idx_assets_name_gin_trgm;
+DROP INDEX IF EXISTS idx_glossary_name_trgm_gist;
+DROP INDEX IF EXISTS idx_teams_name_trgm_gist;
+DROP INDEX IF EXISTS idx_data_products_name_trgm_gist;
 
 -- Additional indexes for source tables
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_type_updated
+CREATE INDEX IF NOT EXISTS idx_assets_type_updated
 ON assets(type, updated_at DESC) WHERE is_stub = FALSE;
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_list_covering
+CREATE INDEX IF NOT EXISTS idx_assets_list_covering
 ON assets(updated_at DESC)
 INCLUDE (id, name, mrn, type, providers)
 WHERE is_stub = FALSE;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_is_stub;
+DROP INDEX IF EXISTS idx_assets_is_stub;
 
 -- Autovacuum tuning for high-churn tables
 ALTER TABLE assets SET (
@@ -357,10 +357,10 @@ ALTER TABLE search_index SET (
     fillfactor = 90
 );
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_user_unread_created
+CREATE INDEX IF NOT EXISTS idx_notifications_user_unread_created
 ON notifications(user_id, created_at DESC) WHERE read = FALSE;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_notifications_user_id_created_at_desc;
+DROP INDEX IF EXISTS idx_notifications_user_id_created_at_desc;
 
 ALTER TABLE notifications SET (
     autovacuum_vacuum_scale_factor = 0.02,
@@ -369,10 +369,10 @@ ALTER TABLE notifications SET (
     fillfactor = 85
 );
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_run_history_asset_event_time
+CREATE INDEX IF NOT EXISTS idx_run_history_asset_event_time
 ON run_history(asset_id, event_time DESC);
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_run_history_asset_run_event
+CREATE INDEX IF NOT EXISTS idx_run_history_asset_run_event
 ON run_history(asset_id, run_id, event_type, event_time DESC);
 
 ALTER TABLE run_history SET (
@@ -380,39 +380,39 @@ ALTER TABLE run_history SET (
     autovacuum_analyze_scale_factor = 0.02
 );
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_owners_user_asset
+CREATE INDEX IF NOT EXISTS idx_asset_owners_user_asset
 ON asset_owners(user_id, asset_id) WHERE user_id IS NOT NULL;
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_owners_team_asset
+CREATE INDEX IF NOT EXISTS idx_asset_owners_team_asset
 ON asset_owners(team_id, asset_id) WHERE team_id IS NOT NULL;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_owners_user;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_owners_team;
+DROP INDEX IF EXISTS idx_asset_owners_user;
+DROP INDEX IF EXISTS idx_asset_owners_team;
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_terms_asset_term
+CREATE INDEX IF NOT EXISTS idx_asset_terms_asset_term
 ON asset_terms(asset_id, glossary_term_id);
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_terms_term_asset
+CREATE INDEX IF NOT EXISTS idx_asset_terms_term_asset
 ON asset_terms(glossary_term_id, asset_id);
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_team_members_user_team
+CREATE INDEX IF NOT EXISTS idx_team_members_user_team
 ON team_members(user_id, team_id);
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_pipeline_source_started
+CREATE INDEX IF NOT EXISTS idx_runs_pipeline_source_started
 ON runs(pipeline_name, source_name, started_at DESC);
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_runs_pipeline_source;
+DROP INDEX IF EXISTS idx_runs_pipeline_source;
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_lineage_edges_job_mrn
+CREATE INDEX IF NOT EXISTS idx_lineage_edges_job_mrn
 ON lineage_edges(job_mrn) WHERE job_mrn IS NOT NULL;
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_data_products_updated_at
+CREATE INDEX IF NOT EXISTS idx_data_products_updated_at
 ON data_products(updated_at DESC);
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_glossary_terms_name_active
+CREATE INDEX IF NOT EXISTS idx_glossary_terms_name_active
 ON glossary_terms(name) WHERE deleted_at IS NULL;
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_subscriptions_asset_user
+CREATE INDEX IF NOT EXISTS idx_asset_subscriptions_asset_user
 ON asset_subscriptions(asset_id, user_id);
 
 ---- create above / drop below ----
@@ -436,23 +436,23 @@ DROP INDEX IF EXISTS idx_search_index_tags;
 DROP INDEX IF EXISTS idx_search_index_metadata;
 DROP TABLE IF EXISTS search_index;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_type_updated;
-DROP INDEX CONCURRENTLY IF EXISTS idx_assets_list_covering;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_is_stub ON assets(is_stub);
+DROP INDEX IF EXISTS idx_assets_type_updated;
+DROP INDEX IF EXISTS idx_assets_list_covering;
+CREATE INDEX IF NOT EXISTS idx_assets_is_stub ON assets(is_stub);
 ALTER TABLE assets RESET (
     autovacuum_vacuum_scale_factor,
     autovacuum_analyze_scale_factor,
     autovacuum_vacuum_cost_delay
 );
 
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_name_trgm ON assets USING gin(name gin_trgm_ops);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_mrn_trgm ON assets USING gin(mrn gin_trgm_ops);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_assets_combined_trgm
+CREATE INDEX IF NOT EXISTS idx_assets_name_trgm ON assets USING gin(name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_assets_mrn_trgm ON assets USING gin(mrn gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_assets_combined_trgm
 ON assets USING gin((COALESCE(name, '') || ' ' || COALESCE(mrn, '') || ' ' || COALESCE(type, '')) gin_trgm_ops)
 WHERE is_stub = FALSE;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_notifications_user_unread_created;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_user_id_created_at_desc
+DROP INDEX IF EXISTS idx_notifications_user_unread_created;
+CREATE INDEX IF NOT EXISTS idx_notifications_user_id_created_at_desc
 ON notifications(user_id, created_at DESC);
 ALTER TABLE notifications RESET (
     autovacuum_vacuum_scale_factor,
@@ -461,24 +461,24 @@ ALTER TABLE notifications RESET (
     fillfactor
 );
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_run_history_asset_event_time;
-DROP INDEX CONCURRENTLY IF EXISTS idx_run_history_asset_run_event;
+DROP INDEX IF EXISTS idx_run_history_asset_event_time;
+DROP INDEX IF EXISTS idx_run_history_asset_run_event;
 ALTER TABLE run_history RESET (
     autovacuum_vacuum_scale_factor,
     autovacuum_analyze_scale_factor
 );
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_owners_user_asset;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_owners_team_asset;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_owners_user ON asset_owners(user_id) WHERE user_id IS NOT NULL;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_asset_owners_team ON asset_owners(team_id) WHERE team_id IS NOT NULL;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_terms_asset_term;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_terms_term_asset;
-DROP INDEX CONCURRENTLY IF EXISTS idx_team_members_user_team;
+DROP INDEX IF EXISTS idx_asset_owners_user_asset;
+DROP INDEX IF EXISTS idx_asset_owners_team_asset;
+CREATE INDEX IF NOT EXISTS idx_asset_owners_user ON asset_owners(user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_asset_owners_team ON asset_owners(team_id) WHERE team_id IS NOT NULL;
+DROP INDEX IF EXISTS idx_asset_terms_asset_term;
+DROP INDEX IF EXISTS idx_asset_terms_term_asset;
+DROP INDEX IF EXISTS idx_team_members_user_team;
 
-DROP INDEX CONCURRENTLY IF EXISTS idx_runs_pipeline_source_started;
-CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_runs_pipeline_source ON runs(pipeline_name, source_name);
-DROP INDEX CONCURRENTLY IF EXISTS idx_lineage_edges_job_mrn;
-DROP INDEX CONCURRENTLY IF EXISTS idx_data_products_updated_at;
-DROP INDEX CONCURRENTLY IF EXISTS idx_glossary_terms_name_active;
-DROP INDEX CONCURRENTLY IF EXISTS idx_asset_subscriptions_asset_user;
+DROP INDEX IF EXISTS idx_runs_pipeline_source_started;
+CREATE INDEX IF NOT EXISTS idx_runs_pipeline_source ON runs(pipeline_name, source_name);
+DROP INDEX IF EXISTS idx_lineage_edges_job_mrn;
+DROP INDEX IF EXISTS idx_data_products_updated_at;
+DROP INDEX IF EXISTS idx_glossary_terms_name_active;
+DROP INDEX IF EXISTS idx_asset_subscriptions_asset_user;

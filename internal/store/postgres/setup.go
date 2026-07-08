@@ -56,10 +56,11 @@ func (s *Setup) Initialize(ctx context.Context) error {
 		return fmt.Errorf("loading migrations: %w", err)
 	}
 
-	// Normalize CRLF so tern's ---- tern: disable-tx ---- directive matches.
-	// Windows checkouts can leave \r in embedded SQL, which breaks the $ anchor
-	// in tern's regex and causes CREATE INDEX CONCURRENTLY to run in a transaction.
-	normalizeMigrationLineEndings(migrator)
+	// Prepare migration SQL for reliable execution:
+	// - normalize CRLF so tern's disable-tx directive matches
+	// - strip CONCURRENTLY so index ops work even if a transaction is used
+	prepareMigrations(migrator)
+	log.Info().Msg("Prepared database migrations (normalized line endings, stripped CONCURRENTLY)")
 
 	if err := s.seedVersionFromLegacy(ctx, conn.Conn(), migrator); err != nil {
 		return fmt.Errorf("seeding version from legacy table: %w", err)
@@ -161,14 +162,24 @@ func (s *Setup) seedVersionFromLegacy(ctx context.Context, conn *pgx.Conn, migra
 	return nil
 }
 
-func normalizeMigrationLineEndings(m *migrate.Migrator) {
+func prepareMigrations(m *migrate.Migrator) {
 	for _, migration := range m.Migrations {
 		if migration == nil {
 			continue
 		}
-		migration.UpSQL = strings.ReplaceAll(migration.UpSQL, "\r\n", "\n")
-		migration.UpSQL = strings.ReplaceAll(migration.UpSQL, "\r", "\n")
-		migration.DownSQL = strings.ReplaceAll(migration.DownSQL, "\r\n", "\n")
-		migration.DownSQL = strings.ReplaceAll(migration.DownSQL, "\r", "\n")
+		migration.UpSQL = prepareMigrationSQL(migration.UpSQL)
+		migration.DownSQL = prepareMigrationSQL(migration.DownSQL)
 	}
+}
+
+func prepareMigrationSQL(sql string) string {
+	sql = strings.ReplaceAll(sql, "\r\n", "\n")
+	sql = strings.ReplaceAll(sql, "\r", "\n")
+	// CREATE/DROP INDEX CONCURRENTLY and concurrent MV refresh cannot run in a
+	// transaction. Strip CONCURRENTLY so migrations still apply when tern wraps
+	// them in a transaction (e.g. CRLF broke the disable-tx directive).
+	sql = strings.ReplaceAll(sql, "CREATE INDEX CONCURRENTLY", "CREATE INDEX")
+	sql = strings.ReplaceAll(sql, "DROP INDEX CONCURRENTLY", "DROP INDEX")
+	sql = strings.ReplaceAll(sql, "REFRESH MATERIALIZED VIEW CONCURRENTLY", "REFRESH MATERIALIZED VIEW")
+	return sql
 }

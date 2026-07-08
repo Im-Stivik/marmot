@@ -80,7 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_metadata_value_counts_field_count
 CREATE OR REPLACE FUNCTION refresh_metadata_value_counts()
 RETURNS VOID AS $$
 BEGIN
-    REFRESH MATERIALIZED VIEW CONCURRENTLY metadata_value_counts;
+    REFRESH MATERIALIZED VIEW metadata_value_counts;
 END
 $$ LANGUAGE plpgsql;
 
