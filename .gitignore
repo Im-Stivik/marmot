@@ -69,3 +69,12 @@ testenv
 web/marmot/src/lib/icon-bundle.ts
 
 logs/
+
+.env
+.idea/inspectionProfiles/profiles_settings.xml
+.idea/marmot-sdk.iml
+.idea/marmot.iml
+.idea/modules.xml
+.idea/prettier.xml
+.idea/vcs.xml
+.env
